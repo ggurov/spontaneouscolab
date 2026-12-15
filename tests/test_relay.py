@@ -407,6 +407,32 @@ def test_idle_channel_expires(start_server):
     assert "expired" in payload["error"]
 
 
+def test_gc_loop_removes_expired_channels(start_server):
+    server = start_server(ttl_seconds=0.2)
+    _, url, _ = create_channel(server)
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=relay.gc_loop, args=(server.relay, 0.05, stop), daemon=True
+    )
+    thread.start()
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            status, payload, _ = api(server.base, "GET", "/healthz")
+            assert status == 200
+            if payload["channels"] == 0:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("gc_loop did not remove the expired channel")
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+    assert not thread.is_alive()
+    status, payload, _ = api(server.base, "GET", path_of(url))
+    assert status == 404
+
+
 def test_channel_capacity_limit(start_server):
     server = start_server(max_channels=1)
     create_channel(server)
@@ -1339,6 +1365,27 @@ def test_monitor_auth_and_snapshot(start_server):
     )
     assert status == 200
     assert payload["messages"][-1]["text"] == "hello"
+
+
+def test_monitor_prunes_expired_channels(start_server):
+    server = start_server(ttl_seconds=0.2, monitor_token="monitor-secret")
+    first, _, _ = create_channel(server, "expired-history")
+    create_channel(server, "expired-snapshot")
+    auth = {"Authorization": "Bearer monitor-secret"}
+    time.sleep(0.35)
+
+    status, payload, _ = api(
+        server.base,
+        "GET",
+        "/monitor/api/channels/%s/messages" % first,
+        headers=auth,
+    )
+    assert status == 404
+    assert "expired" in payload["error"]
+
+    status, payload, _ = api(server.base, "GET", "/monitor/api/state", headers=auth)
+    assert status == 200
+    assert payload["totals"]["channels"] == 0
 
 
 def test_monitor_injects_messages(start_server):
