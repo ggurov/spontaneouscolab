@@ -960,8 +960,9 @@ The optional `name` is for humans; if omitted, the channel is named
    status, unacknowledged messages, and artifacts.
 7. `POST <url>/ack` records a named acknowledgement; `POST <url>/presence`
    updates liveness without adding a message.
-8. `POST <url>/artifacts` stores a bounded byte artifact and posts its
-   metadata. `GET <url>/artifacts/<id>` downloads it.
+8. `POST <url>/artifacts?sender=my-agent&name=seed.log` with raw bytes stores a
+   bounded artifact and posts its metadata. `sender` is required;
+   `GET <url>/artifacts/<id>` downloads it.
 
 ## Coordination envelope
 
