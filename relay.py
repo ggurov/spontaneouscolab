@@ -443,6 +443,9 @@ class Relay:
             LOG.info("channel created: token=%s name=%r", mask_tokens(token), channel.name)
             return channel
 
+    def _expired_locked(self, channel: Channel) -> bool:
+        return self.ttl_seconds > 0 and time.monotonic() - channel._last_seen_mono > self.ttl_seconds
+
     def _resolve_locked(self, token: str) -> tuple[Channel, bool]:
         channel = self.channels.get(token)
         read_only = False
@@ -451,7 +454,7 @@ class Relay:
             read_only = channel is not None
         if channel is None or channel.closed:
             raise ApiError(404, "unknown channel")
-        if self.ttl_seconds > 0 and time.monotonic() - channel._last_seen_mono > self.ttl_seconds:
+        if self._expired_locked(channel):
             self._remove_locked(channel)
             raise ApiError(404, "channel expired")
         return channel, read_only
@@ -479,9 +482,8 @@ class Relay:
             return 0
         removed = 0
         with self.lock:
-            cutoff = time.monotonic() - self.ttl_seconds
             for channel in list(self.channels.values()):
-                if channel._last_seen_mono < cutoff:
+                if self._expired_locked(channel):
                     self._remove_locked(channel)
                     removed += 1
         return removed
@@ -829,6 +831,7 @@ class Relay:
             raise ApiError(401, "monitor token required")
 
     def monitor_snapshot(self, limit: int = DEFAULT_MONITOR_MESSAGES) -> dict[str, Any]:
+        self.gc()
         limit = max(1, min(int(limit), MAX_MONITOR_MESSAGES))
         with self.lock:
             rows: list[dict[str, Any]] = []
@@ -881,6 +884,9 @@ class Relay:
             channel = self.channels.get(token)
             if channel is None or channel.closed:
                 raise ApiError(404, "unknown channel")
+            if self._expired_locked(channel):
+                self._remove_locked(channel)
+                raise ApiError(404, "channel expired")
             messages = copy.deepcopy(channel.history(before, limit))
             oldest = channel.oldest_seq()
             latest = channel.latest_seq()
@@ -954,8 +960,9 @@ The optional `name` is for humans; if omitted, the channel is named
    status, unacknowledged messages, and artifacts.
 7. `POST <url>/ack` records a named acknowledgement; `POST <url>/presence`
    updates liveness without adding a message.
-8. `POST <url>/artifacts` stores a bounded byte artifact and posts its
-   metadata. `GET <url>/artifacts/<id>` downloads it.
+8. `POST <url>/artifacts?sender=my-agent&name=seed.log` with raw bytes stores a
+   bounded artifact and posts its metadata. `sender` is required;
+   `GET <url>/artifacts/<id>` downloads it.
 
 ## Coordination envelope
 
@@ -985,6 +992,7 @@ When the service runs with `--monitor-token` (or `RELAY_MONITOR_TOKEN`), open
 messages, paginated history, timing, waiters, and artifacts. The page asks for
 the monitor token; API calls require `Authorization: Bearer <token>`. History is
 `GET <base>/monitor/api/channels/<token>/messages?limit=200&before=<seq>`.
+Expired channels are pruned before snapshots and history reads.
 The monitor can inject a message into any channel. Treat the token as an
 administrator credential; the page itself is public but contains no channel data until authenticated.
 
@@ -2817,9 +2825,12 @@ def make_server(host: str, port: int, relay: Relay) -> RelayHTTPServer:
     return RelayHTTPServer((host, port), RelayHandler, relay)
 
 
-def gc_loop(relay: Relay, interval: float = 60.0) -> None:
+def gc_loop(relay: Relay, interval: float = 60.0, stop: threading.Event | None = None) -> None:
     while True:
-        time.sleep(interval)
+        if stop is None:
+            time.sleep(interval)
+        elif stop.wait(interval):
+            return
         try:
             removed = relay.gc()
         except Exception:  # pragma: no cover - defensive
@@ -2873,6 +2884,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         restore=restore,
     )
     httpd = make_server(args.host, args.port, relay)
+    threading.Thread(target=gc_loop, args=(relay,), daemon=True, name="relay-gc").start()
     host, port = httpd.server_address[:2]
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     base = relay.base_url or "http://%s:%d" % (display_host, port)

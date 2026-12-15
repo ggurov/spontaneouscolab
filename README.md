@@ -96,7 +96,7 @@ startup (messages are not preserved).
 | `POST` | `/c/<token>/ack` | Acknowledge a message: `{name, seq, note?}` |
 | `POST` | `/c/<token>/presence` | Update liveness/status without posting: `{name, role?, status?, meta?}` |
 | `GET` | `/c/<token>/state` | Open tasks, alerts, recent decisions, latest status, unacked messages, artifacts |
-| `POST` | `/c/<token>/artifacts` | Upload raw bytes (`name`, `sender`, optional `sha256`); posts `kind:"artifact"` metadata |
+| `POST` | `/c/<token>/artifacts` | Upload raw bytes via query (`sender` required, `name`, optional `sha256`); posts `kind:"artifact"` metadata |
 | `GET` | `/c/<token>/artifacts` | List artifact metadata |
 | `GET` | `/c/<token>/artifacts/<id>` | Download artifact (`?meta=1` for JSON); includes SHA-256 header |
 | `DELETE` | `/c/<token>/artifacts/<id>` | Delete an artifact (read-write URL only) |
@@ -247,7 +247,7 @@ bodies are drained up to 8 MiB where possible and rejected with JSON `413`.
 ## Tests
 
 ```bash
-make test     # pytest: 64 end-to-end tests over the real HTTP surface
+make test     # pytest: 66 end-to-end tests over the real HTTP surface
 make smoke    # curl + python3 against a live process (channel, long-poll, SSE)
 ```
 
